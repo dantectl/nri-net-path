@@ -27,6 +27,12 @@ type Config struct {
 	// GeoIP settings
 	GeoIPEnabled bool
 
+	// Multipath is the default for targets that don't set multipath (env MULTIPATH).
+	Multipath bool
+
+	// ASNDatabase is a local MaxMind GeoLite2-ASN file for hop and destination ASNs (env ASN_DB).
+	ASNDatabase string
+
 	// Loaded targets
 	Targets []Target
 }
@@ -53,6 +59,9 @@ type Target struct {
 	// Retries is the number of retry attempts per hop (overrides global).
 	Retries int `yaml:"retries,omitempty"`
 
+	// Multipath adds a UDP pass with many flows to find load-balanced (ECMP) paths (overrides MULTIPATH).
+	Multipath *bool `yaml:"multipath,omitempty"`
+
 	// Tags are custom key-value pairs to add to metrics for this target.
 	Tags map[string]string `yaml:"tags,omitempty"`
 
@@ -77,6 +86,8 @@ func LoadFromEnv() *Config {
 		MaxUnreply:   getEnvInt("MAX_UNREPLY", 8),
 		Concurrency:  getEnvInt("MAX_CONCURRENCY", 10),
 		GeoIPEnabled: getEnvBool("GEOIP_ENABLE", true),
+		Multipath:    getEnvBool("MULTIPATH", false),
+		ASNDatabase:  os.Getenv("ASN_DB"),
 		Targets:      []Target{},
 	}
 }
@@ -188,6 +199,14 @@ func (c *Config) GetEffectiveMaxHops(target *Target) uint8 {
 		return 255
 	}
 	return uint8(v)
+}
+
+// MultipathEnabled reports whether a target gets the multipath (ECMP) pass.
+func (c *Config) MultipathEnabled(target *Target) bool {
+	if target.Multipath != nil {
+		return *target.Multipath
+	}
+	return c.Multipath
 }
 
 // GetEffectiveRetries returns the retries for a target, falling back to global.

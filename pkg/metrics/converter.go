@@ -12,6 +12,7 @@ import (
 	"github.com/newrelic/infra-integrations-sdk/v4/data/event"
 	"github.com/newrelic/infra-integrations-sdk/v4/integration"
 
+	"github.com/newrelic/nri-net-path/pkg/asn"
 	"github.com/newrelic/nri-net-path/pkg/geoip"
 	"github.com/newrelic/nri-net-path/pkg/tracer"
 )
@@ -35,7 +36,12 @@ func roundFloat(val float64) float64 {
 type Converter struct {
 	// traceID is a unique identifier for this execution run
 	traceID string
+	// asn is an optional local ASN database (nil: no ASN attributes unless GeoIP adds them)
+	asn *asn.DB
 }
+
+// SetASN gives the converter a local ASN database for hop and destination ASNs.
+func (c *Converter) SetASN(db *asn.DB) { c.asn = db }
 
 // NewConverter creates a new event converter with a unique trace ID.
 func NewConverter() *Converter {
@@ -95,6 +101,22 @@ func (c *Converter) ConvertPathMetrics(entity *integration.Entity, result *trace
 	}
 	if result.ProbesPerHop > 0 {
 		e.AddAttribute("probesPerHop", result.ProbesPerHop)
+	}
+	if result.RouteHash != "" {
+		e.AddAttribute("routeHash", result.RouteHash)
+	}
+	if result.Multipath {
+		e.AddAttribute("multipath", 1)
+		e.AddAttribute("multipathFlows", result.MultipathFlows)
+		e.AddAttribute("routesFound", result.RoutesFound)
+		e.AddAttribute("ecmpHops", result.ECMPHops)
+		e.AddAttribute("maxPathWidth", result.MaxPathWidth)
+	}
+	if _, geo := geoData[result.TargetIP]; !geo {
+		if a, ok := c.asn.Lookup(result.TargetIP); ok {
+			e.AddAttribute("destinationAsn", fmt.Sprint(a.Number))
+			e.AddAttribute("destinationAsName", a.Org)
+		}
 	}
 
 	// Add target/source dimensions
@@ -194,6 +216,16 @@ func (c *Converter) ConvertHopMetrics(entity *integration.Entity, result *tracer
 			e.AddAttribute("responderCount", len(hop.Responders))
 			e.AddAttribute("responders", strings.Join(hop.Responders, ","))
 		}
+		if hop.MultipathProbes > 0 {
+			e.AddAttribute("multipathProbes", hop.MultipathProbes)
+			e.AddAttribute("multipathReplies", hop.MultipathReplies)
+		}
+		if _, geo := geoData[hop.IPAddress]; !geo {
+			if a, ok := c.asn.Lookup(hop.IPAddress); ok {
+				e.AddAttribute("hopAsn", fmt.Sprint(a.Number))
+				e.AddAttribute("hopAsName", a.Org)
+			}
+		}
 		if hop.ProbesReceived > 1 {
 			e.AddAttribute("packetJitterMs", roundFloat(hop.PacketJitter))
 			e.AddAttribute("packetJitterMaxMs", roundFloat(hop.PacketJitterMax))
@@ -259,4 +291,43 @@ func isPrivateIP(ipStr string) bool {
 		return false
 	}
 	return ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast()
+}
+
+// NetworkPathResponderSummary is one router at one hop: load-balanced hops get one event per router.
+const NetworkPathResponderSummary = "NetworkPathResponderSample"
+
+// ConvertResponderMetrics adds a NetworkPathResponderSample per router per hop (replies, share, latency).
+func (c *Converter) ConvertResponderMetrics(entity *integration.Entity, result *tracer.TraceResult) {
+	now := time.Now()
+	for _, hop := range result.Hops {
+		for _, r := range hop.ResponderStats {
+			e, err := event.New(now, NetworkPathResponderSummary, NetworkPathHopEventCategory)
+			if err != nil {
+				continue
+			}
+			e.AddAttribute("traceId", c.traceID)
+			e.AddAttribute("targetName", result.TargetName)
+			e.AddAttribute("targetHost", result.TargetHost)
+			e.AddAttribute("targetIp", result.TargetIP)
+			e.AddAttribute("hopNumber", hop.HopNumber)
+			e.AddAttribute("routerIp", r.IP)
+			e.AddAttribute("routers", len(hop.ResponderStats))
+			e.AddAttribute("replies", r.Replies)
+			e.AddAttribute("flows", r.Flows)
+			e.AddAttribute("share", roundFloat(r.Share*100))
+			e.AddAttribute("avgLatencyMs", roundFloat(r.AvgLatency))
+			e.AddAttribute("minLatencyMs", roundFloat(r.MinLatency))
+			e.AddAttribute("maxLatencyMs", roundFloat(r.MaxLatency))
+			e.AddAttribute("stddevMs", roundFloat(r.StdDev))
+			e.AddAttribute("isDestination", r.IP == result.TargetIP)
+			if a, ok := c.asn.Lookup(r.IP); ok {
+				e.AddAttribute("routerAsn", fmt.Sprint(a.Number))
+				e.AddAttribute("routerAsName", a.Org)
+			}
+			for key, value := range result.Tags {
+				e.AddAttribute("tag."+key, value)
+			}
+			entity.AddEvent(e)
+		}
+	}
 }

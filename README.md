@@ -95,6 +95,49 @@ The upstream nerdpack (nr1-network-synthetics) queries `InfrastructureEvent`, so
 it does not show standalone-mode data; swap `FROM InfrastructureEvent ... WHERE
 summary = 'NetworkPathSample'` for `FROM NetworkPathSample`.
 
+
+### Load-balanced paths (ECMP) and per-router stats
+
+Many networks spread traffic over several equal-cost paths, choosing one per flow by hashing addresses,
+protocol and ports. ICMP echo probes from one host all hash the same, so a normal trace follows one path and
+the other routers at a hop never show up. Set `multipath: true` on a target (or `MULTIPATH=true` for all) to add
+a second pass after the ICMP trace:
+
+- UDP probes from an ordinary socket (no root), `MULTIPATH_FLOWS` flows (default 16). Each flow keeps one
+  destination port for every TTL, so it traces one real route; different flows use different ports, so they
+  spread across the equal-cost paths. Replies come back on the unprivileged ICMP socket and are matched by the
+  quoted UDP header (source port, destination port = flow, length = TTL).
+- Multipath passes never overlap ICMP passes (a shared lock), because a UDP burst trips routers' reply rate
+  limits and would show up as false loss in another target's ICMP numbers.
+- Per-router stats come from the flows only (one probe per flow per hop), so routers at a hop compare fairly.
+
+New attributes and events:
+
+| Where | Attributes |
+|---|---|
+| `NetworkPathSample` | `routeHash` (each hop's sorted router set; load balancing doesn't change it), `multipath`, `multipathFlows`, `routesFound`, `ecmpHops`, `maxPathWidth`, `destinationAsn`, `destinationAsName` |
+| `NetworkPathHopSample` | `hopAsn`, `hopAsName`, `multipathProbes`, `multipathReplies` |
+| `NetworkPathResponderSample` (new, one per router per hop) | `hopNumber`, `routerIp`, `routers`, `replies`, `flows`, `share`, `avgLatencyMs`, `minLatencyMs`, `maxLatencyMs`, `stddevMs`, `routerAsn`, `routerAsName`, `isDestination`, `tag.*` |
+
+From one home connection this found 16 routes to 8.8.8.8 (up to 21 Google routers at one hop) and 14 to
+1.1.1.1, where the ICMP-only trace showed one.
+
+Cost: the extra probes make some routers rate-limit their replies a little more often, so intermediate-hop
+loss rises slightly (destination loss and latency are unaffected). Leave multipath off for targets where you
+only care about the single-connection view.
+
+### ASN lookups without sending IPs anywhere
+
+Set `ASN_DB` to a MaxMind GeoLite2-ASN file and every hop, router and destination gets its network
+(`hopAsn`/`hopAsName` etc.). The lookup is local; no IP leaves the machine (unlike `GEOIP_ENABLE`, which calls
+ip-api.com). The New Relic network agent already ships the file:
+
+```bash
+docker cp <network-agent-container>:/etc/network-agent/GeoLite2-ASN.mmdb ~/.config/netpath/
+```
+
+`scripts/install-mac.sh` points `ASN_DB` at `~/.config/netpath/GeoLite2-ASN.mmdb` by default.
+
 ## Installation
 
 1. Download the appropriate binary from the [releases page](https://github.com/newrelic/nri-net-path/releases)

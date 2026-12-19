@@ -1,10 +1,13 @@
 # Example targets for running on a Mac (ICMP only: macOS allows it without root).
 # Optional tag asn: the target's network, so Netflow Explorer can match it to flow traffic.
+# multipath: true adds a UDP pass with many flows to find load-balanced (ECMP) paths; each
+# router at a hop is reported separately (NetworkPathResponderSample).
 targets:
   - host: "1.1.1.1"
     name: "Cloudflare DNS"
     tags: { kind: "dns", asn: "13335" }
   - host: "8.8.8.8"
+    multipath: true
     name: "Google DNS"
     tags: { kind: "dns", asn: "15169" }
   - host: "collector.newrelic.com"

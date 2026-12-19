@@ -5,6 +5,7 @@ go 1.25.0
 require (
 	github.com/google/uuid v1.6.0
 	github.com/newrelic/infra-integrations-sdk/v4 v4.2.1
+	github.com/oschwald/maxminddb-golang v1.13.1
 	github.com/smuzoey/go-mtr v0.0.7
 	golang.org/x/net v0.55.0
 	gopkg.in/yaml.v3 v3.0.1

@@ -63,6 +63,9 @@ type dgramProbe struct {
 // traceICMPDgram runs `cycles` mtr cycles to targetIP and returns one HopResult
 // per TTL up to the destination (or the last TTL probed).
 func (t *Tracer) traceICMPDgram(ctx context.Context, targetIP string, maxTTL, cycles int) ([]HopResult, bool, error) {
+	probeMu.RLock()
+	defer probeMu.RUnlock()
+
 	dst := net.ParseIP(targetIP).To4()
 	if dst == nil {
 		return nil, false, fmt.Errorf("unprivileged ICMP tracer supports IPv4 only (got %s)", targetIP)
@@ -317,6 +320,20 @@ func buildDgramHops(replies []dgramReply, sent map[int]int, last, destTTL int, t
 			return a < b
 		})
 		h.IPAddress = h.Responders[0]
+		// Per-router stats from the echo replies (the multipath pass adds to these).
+		byIP := map[string]*ResponderStat{}
+		for _, r := range rs {
+			s := byIP[r.ip]
+			if s == nil {
+				s = &ResponderStat{IP: r.ip, MinLatency: r.rtt}
+				byIP[r.ip] = s
+			}
+			s.add(r.rtt)
+		}
+		for _, ip := range h.Responders {
+			h.ResponderStats = append(h.ResponderStats, *byIP[ip])
+		}
+		finishResponderStats(&h)
 		if h.IPAddress == targetIP {
 			h.IsDestination = true
 		}

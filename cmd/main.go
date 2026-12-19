@@ -9,6 +9,7 @@ import (
 	"github.com/newrelic/infra-integrations-sdk/v4/integration"
 	"github.com/newrelic/infra-integrations-sdk/v4/log"
 
+	"github.com/newrelic/nri-net-path/pkg/asn"
 	"github.com/newrelic/nri-net-path/pkg/config"
 	"github.com/newrelic/nri-net-path/pkg/eventapi"
 	"github.com/newrelic/nri-net-path/pkg/geoip"
@@ -119,6 +120,14 @@ func main() {
 
 	// Convert trace results to events (with shared traceId for correlation)
 	converter := metrics.NewConverter()
+	if cfg.ASNDatabase != "" {
+		if db, err := asn.Open(cfg.ASNDatabase); err != nil {
+			log.Warn("ASN database %s: %v (continuing without ASNs)", cfg.ASNDatabase, err)
+		} else {
+			defer db.Close()
+			converter.SetASN(db)
+		}
+	}
 	log.Debug("Using trace ID: %s", converter.GetTraceID())
 
 	for _, result := range results {
@@ -135,6 +144,9 @@ func main() {
 		if err := converter.ConvertHopMetrics(entity, result, geoData); err != nil {
 			log.Warn("Error converting hop events for %s: %v", result.TargetHost, err)
 		}
+
+		// Per-router events (NetworkPathResponderSample), one per router per hop
+		converter.ConvertResponderMetrics(entity, result)
 	}
 
 	// Add entity to integration

@@ -20,6 +20,11 @@ ROOT="$(pwd)"
 
 go build -o bin/nri-net-path ./cmd
 
+# Local IP->ASN database (MaxMind GeoLite2-ASN). The New Relic network agent ships one; copy it with
+#   docker cp <network-agent-container>:/etc/network-agent/GeoLite2-ASN.mmdb ~/.config/netpath/
+ASN_DB="${ASN_DB:-$HOME/.config/netpath/GeoLite2-ASN.mmdb}"
+[ -f "$ASN_DB" ] || echo "note: no ASN database at $ASN_DB (hops will have no ASN)"
+
 cat > "$PLIST" <<PL
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -34,6 +39,7 @@ cat > "$PLIST" <<PL
     <key>RETRIES</key><string>10</string>
     <key>MAX_HOPS</key><string>30</string>
     <key>GEOIP_ENABLE</key><string>false</string>
+    <key>ASN_DB</key><string>$ASN_DB</string>
   </dict>
   <key>StartInterval</key><integer>$INTERVAL</integer>
   <key>RunAtLoad</key><true/>

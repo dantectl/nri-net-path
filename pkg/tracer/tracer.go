@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"net"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -60,6 +61,65 @@ type HopResult struct {
 	// change in RTT between consecutive replies from this hop, in milliseconds.
 	PacketJitter    float64 `json:"packet_jitter_ms,omitempty"`
 	PacketJitterMax float64 `json:"packet_jitter_max_ms,omitempty"`
+
+	// ResponderStats breaks the hop down per router (load-balanced hops have several).
+	ResponderStats []ResponderStat `json:"responder_stats,omitempty"`
+
+	// Multipath pass (UDP flows): probes sent and replies at this TTL.
+	MultipathProbes  int `json:"multipath_probes,omitempty"`
+	MultipathReplies int `json:"multipath_replies,omitempty"`
+}
+
+// ResponderStat is one router's share of a hop: replies, latency, and how many multipath flows used it.
+type ResponderStat struct {
+	IP         string  `json:"ip"`
+	Replies    int     `json:"replies"`
+	Flows      int     `json:"flows,omitempty"`
+	Share      float64 `json:"share"`
+	AvgLatency float64 `json:"avg_latency_ms"`
+	MinLatency float64 `json:"min_latency_ms"`
+	MaxLatency float64 `json:"max_latency_ms"`
+	StdDev     float64 `json:"stddev_ms"`
+	samples    []float64
+}
+
+func (s *ResponderStat) add(rtt float64) {
+	s.samples = append(s.samples, rtt)
+	s.Replies++
+	if rtt < s.MinLatency || s.Replies == 1 {
+		s.MinLatency = rtt
+	}
+	if rtt > s.MaxLatency {
+		s.MaxLatency = rtt
+	}
+}
+
+// finishResponderStats fills averages, standard deviations and each router's share of the hop's replies.
+func finishResponderStats(h *HopResult) {
+	total := 0
+	for _, s := range h.ResponderStats {
+		total += s.Replies
+	}
+	for i := range h.ResponderStats {
+		s := &h.ResponderStats[i]
+		if len(s.samples) > 0 {
+			var sum float64
+			for _, v := range s.samples {
+				sum += v
+			}
+			s.AvgLatency = sum / float64(len(s.samples))
+			if len(s.samples) > 1 {
+				var v float64
+				for _, x := range s.samples {
+					v += (x - s.AvgLatency) * (x - s.AvgLatency)
+				}
+				s.StdDev = math.Sqrt(v / float64(len(s.samples)-1))
+			}
+		}
+		if total > 0 {
+			s.Share = float64(s.Replies) / float64(total)
+		}
+	}
 }
 
 // TraceResult represents the complete result of tracing a network path.
@@ -107,6 +167,17 @@ type TraceResult struct {
 	// Tracer names the probe engine: icmp-dgram, go-mtr or tcp.
 	Tracer       string `json:"tracer,omitempty"`
 	ProbesPerHop int    `json:"probes_per_hop,omitempty"`
+
+	// RouteHash is the path as each hop's set of routers (sorted, silent hops left out), so load
+	// balancing and routers that only sometimes answer don't count as a route change.
+	RouteHash string `json:"route_hash,omitempty"`
+
+	// Multipath pass results (when enabled for the target).
+	Multipath      bool `json:"multipath,omitempty"`
+	MultipathFlows int  `json:"multipath_flows,omitempty"`
+	RoutesFound    int  `json:"routes_found,omitempty"`
+	ECMPHops       int  `json:"ecmp_hops,omitempty"`
+	MaxPathWidth   int  `json:"max_path_width,omitempty"`
 
 	// Custom tags from configuration.
 	Tags map[string]string `json:"tags,omitempty"`
@@ -207,6 +278,15 @@ func (t *Tracer) TraceTarget(ctx context.Context, target *config.Target) (*Trace
 		if dErr != nil {
 			result.Error = dErr.Error()
 		} else {
+			if t.config.MultipathEnabled(target) && len(hops) > 0 {
+				flows := MultipathFlows()
+				result.Multipath, result.MultipathFlows = true, flows
+				if replies, sent, mErr := t.traceMultipath(ctx, targetIP, len(hops), flows); mErr == nil {
+					result.RoutesFound, result.ECMPHops, result.MaxPathWidth = mergeMultipath(hops, replies, sent)
+				} else {
+					result.Error = "multipath: " + mErr.Error()
+				}
+			}
 			result.Hops = hops
 			result.Reachable = reached
 			result.TraceCompleted = reached
@@ -498,6 +578,7 @@ func aggregateHops(result *TraceResult) {
 	}
 
 	result.PathChangeHash = generatePathHash(result.Hops)
+	result.RouteHash = generateRouteHash(result.Hops)
 
 	// Destination hop: the latency, loss and jitter a user of the target sees.
 	// Intermediate routers often rate-limit ICMP, so their loss is not path loss.
@@ -608,6 +689,23 @@ func generatePathHash(hops []HopResult) string {
 		}
 	}
 	return strings.Join(ips, ",")
+}
+
+// generateRouteHash is the path as each answering hop's sorted set of routers ("a|b" for a load-balanced hop).
+func generateRouteHash(hops []HopResult) string {
+	var parts []string
+	for _, hop := range hops {
+		set := append([]string(nil), hop.Responders...)
+		if len(set) == 0 && hop.IPAddress != "" && hop.IPAddress != "*" {
+			set = []string{hop.IPAddress}
+		}
+		if len(set) == 0 {
+			continue
+		}
+		sort.Strings(set)
+		parts = append(parts, strings.Join(set, "|"))
+	}
+	return strings.Join(parts, ",")
 }
 
 // GetHopIPs extracts all non-timeout hop IPs from results for geolocation lookup.
