@@ -3,6 +3,7 @@ package tracer
 import (
 	"context"
 	"fmt"
+	"math"
 	"net"
 	"strings"
 	"sync"
@@ -50,6 +51,15 @@ type HopResult struct {
 
 	// IsTimeout indicates if all probes to this hop timed out.
 	IsTimeout bool `json:"is_timeout"`
+
+	// Responders lists every IP that answered at this TTL, most frequent first
+	// (more than one on load-balanced paths). Set by the unprivileged tracer.
+	Responders []string `json:"responders,omitempty"`
+
+	// PacketJitter / PacketJitterMax are mtr's Javg / Jmax: the mean and largest
+	// change in RTT between consecutive replies from this hop, in milliseconds.
+	PacketJitter    float64 `json:"packet_jitter_ms,omitempty"`
+	PacketJitterMax float64 `json:"packet_jitter_max_ms,omitempty"`
 }
 
 // TraceResult represents the complete result of tracing a network path.
@@ -88,6 +98,15 @@ type TraceResult struct {
 	MaxJitter      float64 `json:"max_jitter_ms"`
 	MinJitter      float64 `json:"min_jitter_ms"`
 	PathChangeHash string  `json:"path_change_hash,omitempty"`
+
+	// Destination-hop measurements (what a user of the target experiences).
+	DestLatency float64 `json:"dest_latency_ms,omitempty"`
+	DestLoss    float64 `json:"dest_packet_loss_pct"`
+	DestJitter  float64 `json:"dest_jitter_ms,omitempty"`
+
+	// Tracer names the probe engine: icmp-dgram, go-mtr or tcp.
+	Tracer       string `json:"tracer,omitempty"`
+	ProbesPerHop int    `json:"probes_per_hop,omitempty"`
 
 	// Custom tags from configuration.
 	Tags map[string]string `json:"tags,omitempty"`
@@ -161,6 +180,7 @@ func (t *Tracer) TraceTarget(ctx context.Context, target *config.Target) (*Trace
 
 	// TCP targets use our native TCP SYN traceroute (go-mtr's TCP path is a no-op).
 	if target.GetProtocol() == "tcp" {
+		result.Tracer = "tcp"
 		hops, reachable, tcpErr := t.traceTCP(ctx, targetIP, target)
 		if tcpErr != nil {
 			result.Error = tcpErr.Error()
@@ -172,6 +192,28 @@ func (t *Tracer) TraceTarget(ctx context.Context, target *config.Target) (*Trace
 		}
 		if len(result.Hops) == 0 && result.Error == "" {
 			result.Error = "TCP trace returned no hops - possible causes: insufficient permissions (requires CAP_NET_RAW), firewall blocking probes, or network issue"
+		}
+		result.EndTime = time.Now()
+		result.Duration = float64(result.EndTime.Sub(startTime).Milliseconds())
+		return result, nil
+	}
+
+	// ICMP on macOS: unprivileged mtr-style tracer (no root, no raw sockets).
+	if target.GetProtocol() == "icmp" && UseICMPDgram() {
+		cycles := t.config.GetEffectiveRetries(target)
+		result.Tracer = "icmp-dgram"
+		result.ProbesPerHop = cycles
+		hops, reached, dErr := t.traceICMPDgram(ctx, targetIP, int(t.config.GetEffectiveMaxHops(target)), cycles)
+		if dErr != nil {
+			result.Error = dErr.Error()
+		} else {
+			result.Hops = hops
+			result.Reachable = reached
+			result.TraceCompleted = reached
+			aggregateHops(result)
+		}
+		if len(result.Hops) == 0 && result.Error == "" {
+			result.Error = "ICMP trace got no replies"
 		}
 		result.EndTime = time.Now()
 		result.Duration = float64(result.EndTime.Sub(startTime).Milliseconds())
@@ -221,6 +263,9 @@ func (t *Tracer) TraceTarget(ctx context.Context, target *config.Target) (*Trace
 		result.Duration = float64(result.EndTime.Sub(startTime).Milliseconds())
 		return result, nil
 	}
+
+	result.Tracer = "go-mtr"
+	result.ProbesPerHop = t.config.GetEffectiveRetries(target)
 
 	// Process results
 	if len(results) > 0 && results[0] != nil {
@@ -351,7 +396,7 @@ func (t *Tracer) processTraceResult(result *TraceResult, mtrResult *gomtr.TraceR
 						diff := lat - hopResult.AvgLatency
 						variance += diff * diff
 					}
-					hopResult.StdDev = variance / float64(len(hd.latencies)-1)
+					hopResult.StdDev = math.Sqrt(variance / float64(len(hd.latencies)-1))
 				}
 
 			}
@@ -453,6 +498,18 @@ func aggregateHops(result *TraceResult) {
 	}
 
 	result.PathChangeHash = generatePathHash(result.Hops)
+
+	// Destination hop: the latency, loss and jitter a user of the target sees.
+	// Intermediate routers often rate-limit ICMP, so their loss is not path loss.
+	result.DestLoss = 100
+	for i := len(result.Hops) - 1; i >= 0; i-- {
+		if h := result.Hops[i]; h.IsDestination {
+			result.DestLatency = h.AvgLatency
+			result.DestLoss = h.PacketLoss
+			result.DestJitter = h.PacketJitter
+			break
+		}
+	}
 }
 
 // TraceAll performs traces to all enabled targets.

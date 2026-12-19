@@ -1,0 +1,11 @@
+# Example targets for running on a Mac (ICMP only: macOS allows it without root).
+targets:
+  - host: "1.1.1.1"
+    name: "Cloudflare DNS"
+    tags: { kind: "dns" }
+  - host: "8.8.8.8"
+    name: "Google DNS"
+    tags: { kind: "dns" }
+  - host: "collector.newrelic.com"
+    name: "New Relic collector"
+    tags: { kind: "saas" }

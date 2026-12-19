@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"net"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -84,6 +85,17 @@ func (c *Converter) ConvertPathMetrics(entity *integration.Entity, result *trace
 	e.AddAttribute("minJitterMs", roundFloat(result.MinJitter))
 	e.AddAttribute("packetLossPercent", roundFloat(result.OverallLoss))
 	e.AddAttribute("traceDurationMs", roundFloat(result.Duration))
+	e.AddAttribute("destLossPercent", roundFloat(result.DestLoss))
+	if result.DestLatency > 0 {
+		e.AddAttribute("destLatencyMs", roundFloat(result.DestLatency))
+		e.AddAttribute("destJitterMs", roundFloat(result.DestJitter))
+	}
+	if result.Tracer != "" {
+		e.AddAttribute("tracer", result.Tracer)
+	}
+	if result.ProbesPerHop > 0 {
+		e.AddAttribute("probesPerHop", result.ProbesPerHop)
+	}
 
 	// Add target/source dimensions
 	e.AddAttribute("targetHost", result.TargetHost)
@@ -178,6 +190,14 @@ func (c *Converter) ConvertHopMetrics(entity *integration.Entity, result *tracer
 		// Hop-specific dimensions
 		e.AddAttribute("hopNumber", hop.HopNumber)
 		e.AddAttribute("hopIp", hop.IPAddress)
+		if len(hop.Responders) > 0 {
+			e.AddAttribute("responderCount", len(hop.Responders))
+			e.AddAttribute("responders", strings.Join(hop.Responders, ","))
+		}
+		if hop.ProbesReceived > 1 {
+			e.AddAttribute("packetJitterMs", roundFloat(hop.PacketJitter))
+			e.AddAttribute("packetJitterMaxMs", roundFloat(hop.PacketJitterMax))
+		}
 
 		if hop.Hostname != "" {
 			e.AddAttribute("hopHostname", hop.Hostname)

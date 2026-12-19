@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"time"
 
@@ -9,6 +10,7 @@ import (
 	"github.com/newrelic/infra-integrations-sdk/v4/log"
 
 	"github.com/newrelic/nri-net-path/pkg/config"
+	"github.com/newrelic/nri-net-path/pkg/eventapi"
 	"github.com/newrelic/nri-net-path/pkg/geoip"
 	"github.com/newrelic/nri-net-path/pkg/metrics"
 	"github.com/newrelic/nri-net-path/pkg/tracer"
@@ -137,6 +139,22 @@ func main() {
 
 	// Add entity to integration
 	i.AddEntity(entity)
+
+	// Standalone mode (no infrastructure agent, e.g. on a Mac): send events
+	// straight to the Event API instead of printing them for the agent.
+	if apiCfg, ok, err := eventapi.FromEnv(); err != nil {
+		log.Error("Event API configuration: %v", err)
+		os.Exit(ErrConfig)
+	} else if ok {
+		host, _ := os.Hostname()
+		extra := map[string]interface{}{"hostname": host, "integrationName": IntegrationName, "integrationVersion": IntegrationVersion}
+		if err := eventapi.Post(apiCfg, entity.Events, extra); err != nil {
+			log.Error("Error sending events to the Event API: %v", err)
+			os.Exit(ErrPublish)
+		}
+		fmt.Printf("%s sent %d events for %d targets\n", time.Now().Format(time.RFC3339), len(entity.Events), len(results))
+		return
+	}
 
 	// Publish events
 	if err := i.Publish(); err != nil {

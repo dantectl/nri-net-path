@@ -26,6 +26,71 @@ This integration enables monitoring of network paths via [mtr](https://github.co
 - A New Relic account
 - New Relic Infrastructure Agent installed and configured with a valid ingest (license) key
 
+## This fork: running on a Mac, and deeper MTR detail
+
+This fork (`dantectl/nri-net-path`) adds three things to the upstream OHI.
+
+### 1. Unprivileged ICMP tracing on macOS
+
+macOS lets any user open an ICMP datagram socket and still receives the Time
+Exceeded replies a traceroute needs, so ICMP targets trace **without root or raw
+sockets** (`pkg/tracer/icmp_dgram.go`). It is used automatically on macOS, or
+anywhere with `ICMP_MODE=dgram` (`ICMP_MODE=raw` forces go-mtr). TCP and UDP
+targets still need raw sockets (root or CAP_NET_RAW). Linux keeps go-mtr.
+
+### 2. mtr-style measurement (the unprivileged tracer)
+
+| What | Upstream (go-mtr path) | This tracer |
+| --- | --- | --- |
+| Probes per hop | `RETRIES`, default 3 | `RETRIES` cycles; the Mac install uses 10 |
+| Loss per hop | highest per-probe value go-mtr reports | counted: received / sent |
+| Routers per hop | first IP seen | every responder, most frequent first (`responders`, `responderCount`) |
+| Std deviation | reported the variance | real standard deviation (fixed for go-mtr too) |
+| Per-hop jitter | change in average latency from the previous hop | that, plus mtr's packet jitter `packetJitterMs` (Javg) and `packetJitterMaxMs` (Jmax) |
+| End-to-end result | average of every hop's average | adds `destLatencyMs`, `destLossPercent`, `destJitterMs` from the destination hop |
+
+New path attributes: `destLatencyMs`, `destLossPercent`, `destJitterMs`, `tracer`
+(`icmp-dgram`, `go-mtr` or `tcp`), `probesPerHop`. New hop attributes:
+`responders`, `responderCount`, `packetJitterMs`, `packetJitterMaxMs`. All
+upstream attributes are unchanged.
+
+Intermediate routers often rate-limit ICMP, so loss at a middle hop with none at
+the destination is not path loss; use `destLossPercent` for the path.
+
+### 3. Standalone mode: send to New Relic without the infrastructure agent
+
+Set `NR_ACCOUNT_ID` and `NR_INGEST_KEY_FILE` (a mode-600 file holding a licence
+or insert key; `NR_REGION=EU` for the EU) and the binary posts its events to the
+Event API itself instead of printing them for the agent. Events land as custom
+events `NetworkPathSample` and `NetworkPathHopSample` (same attributes, plus
+`hostname`), not as `InfrastructureEvent`. The key is read from the file so it
+never shows in a process list, plist or log.
+
+Run it every minute on a Mac:
+
+```bash
+mkdir -p ~/.config/netpath && chmod 700 ~/.config/netpath
+# put the key in ~/.config/netpath/ingest-key, then:
+chmod 600 ~/.config/netpath/ingest-key
+scripts/install-mac.sh <account-id>        # builds, writes the LaunchAgent, loads it
+tail -f ~/Library/Logs/netpath.log
+```
+
+Targets live in `local/targets.yml` (gitignored; the script copies
+`config/targets.mac.example.yml` if missing). Geo lookups are off by default in
+the Mac install (they send every hop IP to ip-api.com over plain HTTP).
+
+Queries:
+
+```sql
+FROM NetworkPathSample SELECT latest(destLatencyMs), latest(destLossPercent), latest(totalHops) FACET targetName SINCE 30 minutes ago
+FROM NetworkPathHopSample SELECT latest(hopIp), latest(responders), latest(packetLossPercent), latest(avgLatencyMs), latest(stddevMs), latest(packetJitterMs) WHERE targetName = 'Google DNS' FACET hopNumber SINCE 5 minutes ago LIMIT 50
+```
+
+The upstream nerdpack (nr1-network-synthetics) queries `InfrastructureEvent`, so
+it does not show standalone-mode data; swap `FROM InfrastructureEvent ... WHERE
+summary = 'NetworkPathSample'` for `FROM NetworkPathSample`.
+
 ## Installation
 
 1. Download the appropriate binary from the [releases page](https://github.com/newrelic/nri-net-path/releases)

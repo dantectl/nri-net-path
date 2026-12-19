@@ -7,3 +7,7 @@ __tools/
 *.local.*
 CLAUDE.md
 .codegraph/
+
+# Local run config (targets, keys) stays out of git
+local/
+bin/
