@@ -76,6 +76,10 @@ scripts/install-mac.sh <account-id>        # builds, writes the LaunchAgent, loa
 tail -f ~/Library/Logs/netpath.log
 ```
 
+macOS Local Network privacy: under launchd, probes to LAN addresses fail with
+`sendto: no route to host` until the binary is allowed in System Settings →
+Privacy & Security → Local Network (internet targets are unaffected).
+
 Targets live in `local/targets.yml` (gitignored; the script copies
 `config/targets.mac.example.yml` if missing). Geo lookups are off by default in
 the Mac install (they send every hop IP to ip-api.com over plain HTTP).
