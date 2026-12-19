@@ -1,11 +1,12 @@
 # Example targets for running on a Mac (ICMP only: macOS allows it without root).
+# Optional tag asn: the target's network, so Netflow Explorer can match it to flow traffic.
 targets:
   - host: "1.1.1.1"
     name: "Cloudflare DNS"
-    tags: { kind: "dns" }
+    tags: { kind: "dns", asn: "13335" }
   - host: "8.8.8.8"
     name: "Google DNS"
-    tags: { kind: "dns" }
+    tags: { kind: "dns", asn: "15169" }
   - host: "collector.newrelic.com"
     name: "New Relic collector"
     tags: { kind: "saas" }
